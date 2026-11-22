@@ -1,0 +1,201 @@
+import numpy as np 
+
+# The least square linear regression
+def linear_reg(time, temp): 
+    """time: elapsed time in seconds
+        temp: temp valus in celsius
+        Returns slope and intercept
+    """
+    n = len(time)
+
+    if n != len(temp) or n < 2:
+        raise ValueError("Needs at least two matching data points")
+
+    # Calculate the averges
+    t_avg = sum(time) / n
+    temp_avg = sum(temp) / n
+
+    # Calculate the Slope
+    numerator = 0
+    denominator = 0
+
+    for i in range(n):
+        numerator += (time[i] - t_avg) * (temp[i] - temp_avg)
+        denominator += (time[i] - t_avg)**2
+
+    if denominator == 0:
+        raise ValueError("All time values are identical")
+
+    slope = numerator / denominator
+
+    # Calculate the Intercept
+    intercept = temp_avg - (slope * temp_avg)
+
+    # Calculate R^2
+    res_SS = 0
+    tot_SS = 0
+
+    for i in range(n):
+        res_SS += (temp[i] - intercept)**2
+        tot_SS += (temp[i] - temp_avg)**2
+
+    if tot_SS == 0:
+        R_squared = 1 if res_SS == 0 else 0
+    else:
+        R_squared = 1 - (res_SS / tot_SS)
+
+    return slope, intercept, R_squared
+
+# Cubic Spline Method Broken into seperate parts
+def tridaigonal(lower, diagonal, upper, rhs):
+    """This will solve a tridiagonal linear system of equations
+        using the Thomas algorithm
+    """
+
+    n = len(diagonal)
+
+    # Create a copy of the lists
+    d = diagonal.copy()
+    r = rhs.copy()
+    u = upper.copy()
+    l = lower.copy()
+
+    # Forward Elimination
+    for i in range(1, n):
+        factor = l[i] / d[i - 1]
+
+        d[i] = d[i] - factor * u[i - 1]
+        r[i] = r[i] - factor * r[1 - 1]
+
+    # Back Substiution
+    solution = [0] * n
+
+    solution[i - 1] = r[n - 1] / d[n - 1]
+
+    for i in range(n - 2, -1, -1):
+        solution[i] = (r[i] - u[i] * solution[i + 1]) / d[i]
+
+    return solution
+
+def spline_coefficients(time, temperature):
+    """Calculates the Coeffecients for each interval"""
+
+    n = len(time)
+
+    if n < 2 or n != len(temperature):
+        raise ValueError("Need at least two matching datapoints")
+
+    if any(time[i] >= time[i + 1] for i in range(n - 1)):
+        raise ValueError("Time values must strictly be increasing")
+
+    # Calculate interval widths
+    h = []
+
+    for i in range(n - 1):
+        h.append(time[i + 1] - time[i])
+
+    # Second Derivative with Natural Boundary Conditions
+    M = [0] * n
+
+    # Number of Interior points
+    size = n - 2
+
+    if size > 0:
+        lower = [0] * size
+        upper = [0] * size
+        diagonal = [0] * size
+        rhs = [0] * size
+
+        # Build the Tridiagonal System
+        for i in range(1, n - 1):
+            k = i - 1
+
+            lower[k] = h[i - 1]
+            diagonal[k] = 2 * (h[i - 1] + h[i])
+            upper[k] = h[i]
+
+            rhs[k] = 6 * (temperature[i + 1] - temperature[i]) / h[i]
+
+        # Solve for interior second derivative
+        interior = tridaigonal(lower, diagonal, upper, rhs)
+
+        for i in range(n - 1):
+            M[i] = interior[i - 1]
+
+    # Calculate polynomial coeefficients for each interval
+    coeffecients = []
+
+    for i in range(n - 1):
+        a = temperature[i]
+        b = ((temperature[i + 1] - temperature[i]) / h[i] - h[i] * (2 * M[i] + M[i + 1]) / 6)
+        c = M[i] / 2
+        d = (M[i + 1] - M[i]) / 6 * h[i]
+
+        coeffecients.append((a, b, c, d))
+
+    return coeffecients
+
+def evaluate_spline(time, coeffecients, query_time):
+
+    if query_time < time[0] or query_time > time[-1]:
+        raise ValueError("Time Query is outside of the data interval")
+
+    i = len(time) - 2
+
+    for j in range(len(time) - 1):
+        if time[j] <= query_time <= time[j + 1]:
+            i = j
+            break
+
+    # Get coeeficients for this interval
+    a, b, c, d = coeffecients[i]
+
+    # Find the interval containting the query time
+    u = query_time - time[i]
+
+    # Evaluate the cubic polynomial
+    result = a + b * u + c * u**2 + d * u**3
+
+    return result
+    
+
+# Bisection Method
+def bisection(): 
+
+    return
+
+def main():
+    time = [0, 2, 4, 6, 8, 10]
+    temperature = [35.0, 35.8, 36.5, 37.4, 38.1, 39.0]
+
+    slope, intercept, r2 = linear_reg(time, temperature)
+
+    print("Regression Results:")
+    print("-------------------")
+    print(f"Slope: {slope:.4f} Celcius / Seconds")
+    print(f"Intercept: {intercept:.4f} Celsius")
+    print(f"r squared: {r2:.4f}")
+
+    # Predict temps @ 20s
+    future_time = 20
+    predicted_time = slope * future_time + intercept
+
+    print(f"Predictied temp at {future_time}s: {predicted_time:.2f} Celsius")
+
+    # Calculate Spline Coeffecients
+    coefficients = spline_coefficients(time, temperature)
+
+    print("Spline Coeffecients: ")
+    for i, values in enumerate(coefficients):
+        print(f"Interval: {time[i]} to {time[i + 1]}: {values}")
+
+    # Estimated temp at query time
+    query_time = 3
+
+    estimated_temp = evaluate_spline(time, coefficients, query_time)
+
+    print(f"Estimated Temperature at {query_time}s: {estimated_temp:.3f} Celsius ")
+
+if __name__ == "__main__":
+    main()
+
