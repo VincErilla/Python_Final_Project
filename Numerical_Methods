@@ -1,18 +1,67 @@
 import numpy as np 
+import serial
+import time
+
+def collect_data(port="COM5", baudrate=115200, sample_count=10):
+    times = []
+    temperature = []
+
+    start_time = time.monotonic()
+    max_duration = 60  # Maximum time allowed to collect data
+
+    try:
+        with serial.Serial(port, baudrate, timeout=2,   dsrdtr=False, rtscts=False) as ser:
+
+            ser.dtr = False
+            ser.rts = False
+            time.sleep(3)
+
+            print(f"Waiting for {sample_count} temperature readings...")
+
+            while len(times) < sample_count:
+                if time.monotonic() - start_time > max_duration:
+                    raise TimeoutError("Did not receive enough readings in time.")
+
+                raw = ser.readline()
+                line = raw.decode("utf-8", errors="ignore").strip()
+
+                # Line used to Check serial data
+                # print(f"[DEBUG] raw={raw!r} -> line={line!r}", flush=True)
+
+                if not line:
+                    continue
+
+                try:
+                    temp_c = float(line)
+                except ValueError:
+                    print(f"Ignoring invalid serial data: {line!r}")
+                    continue
+
+                elapsed = time.monotonic() - start_time
+                times.append(elapsed)
+                temperature.append(temp_c)
+
+                print(f"t={elapsed:.2f}s -> {temp_c:.2f} °C")
+
+    except serial.SerialException as error:
+        raise RuntimeError(f"Serial connection failed: {error}") from error
+
+    return times, temperature
+
 
 # The least square linear regression
-def linear_reg(time, temp): 
+def linear_reg(times, temp): 
     """time: elapsed time in seconds
         temp: temp valus in celsius
         Returns slope and intercept
     """
-    n = len(time)
+    n = len(times)
 
     if n != len(temp) or n < 2:
         raise ValueError("Needs at least two matching data points")
 
     # Calculate the averges
-    t_avg = sum(time) / n
+    t_avg = sum(times) / n
     temp_avg = sum(temp) / n
 
     # Calculate the Slope
@@ -20,8 +69,8 @@ def linear_reg(time, temp):
     denominator = 0
 
     for i in range(n):
-        numerator += (time[i] - t_avg) * (temp[i] - temp_avg)
-        denominator += (time[i] - t_avg)**2
+        numerator += (times[i] - t_avg) * (temp[i] - temp_avg)
+        denominator += (times[i] - t_avg)**2
 
     if denominator == 0:
         raise ValueError("All time values are identical")
@@ -36,7 +85,7 @@ def linear_reg(time, temp):
     tot_SS = 0
 
     for i in range(n):
-        predicted = slope * time[i] + intercept
+        predicted = slope * times[i] + intercept
         res_SS += (temp[i] - predicted)**2
         tot_SS += (temp[i] - temp_avg)**2
 
@@ -78,22 +127,22 @@ def tridaigonal(lower, diagonal, upper, rhs):
 
     return solution
 
-def spline_coefficients(time, temperature):
+def spline_coefficients(times, temperature):
     """Calculates the Coeffecients for each interval"""
 
-    n = len(time)
+    n = len(times)
 
     if n < 2 or n != len(temperature):
         raise ValueError("Need at least two matching datapoints")
 
-    if any(time[i] >= time[i + 1] for i in range(n - 1)):
+    if any(times[i] >= times[i + 1] for i in range(n - 1)):
         raise ValueError("Time values must strictly be increasing")
 
     # Calculate interval widths
     h = []
 
     for i in range(n - 1):
-        h.append(time[i + 1] - time[i])
+        h.append(times[i + 1] - times[i])
 
     # Second Derivative with Natural Boundary Conditions
     M = [0] * n
@@ -136,15 +185,15 @@ def spline_coefficients(time, temperature):
 
     return coeffecients
 
-def evaluate_spline(time, coeffecients, query_time):
+def evaluate_spline(times, coeffecients, query_time):
 
-    if query_time < time[0] or query_time > time[-1]:
+    if query_time < times[0] or query_time > times[-1]:
         raise ValueError("Time Query is outside of the data interval")
 
-    i = len(time) - 2
+    i = len(times) - 2
 
-    for j in range(len(time) - 1):
-        if time[j] <= query_time <= time[j + 1]:
+    for j in range(len(times) - 1):
+        if times[j] <= query_time <= times[j + 1]:
             i = j
             break
 
@@ -152,7 +201,7 @@ def evaluate_spline(time, coeffecients, query_time):
     a, b, c, d = coeffecients[i]
 
     # Find the interval containting the query time
-    u = query_time - time[i]
+    u = query_time - times[i]
 
     # Evaluate the cubic polynomial
     result = a + b * u + c * u**2 + d * u**3
@@ -161,66 +210,82 @@ def evaluate_spline(time, coeffecients, query_time):
     
 
 # Bisection Method
-def bisection(slope, time, intercept, target_temp, tolerance=1): 
+def bisection(slope, times, intercept, target_temp, tolerance=1, max_steps=100): 
     """Will use the regression model and the target_temp to
         determine when the temperature target will be reached
     """
+
+    if slope == 0:
+        raise ValueError("Slope is zero; temperature trend is flat.")
+
+    if tolerance <= 0:
+        raise ValueError("Tolerance must be greater than zero.")
+
+    if len(times) < 2:
+        raise ValueError("At least two time measurements are required.")
 
     # Defince the equation: f(t) = slope * time + intercept - target temperature
     def f(t):
         return slope * t + intercept - target_temp
 
     # Evaluate the endpoints
-    a = time[-1]
-    b = 90
-
+    a = times[-1]
     f_lower = f(a)
-    f_upper = f(b)
 
-    # Detemine of the interval has a bracketed root
-    if f_lower * f_upper > 0:
-        raise ValueError("The interval does not containe a bracketed root")
-
-    # Check if the endpoints are the bracketed root
-    if f_upper == 0:
-        return b
+    # Checks if the regression model has a future crossing
+    if slope * f_lower >= 0:
+        raise ValueError("The regression model does not predict a future crossing.")
 
     if f_lower == 0:
         return a
 
-    # Bisection Iteration
-    while (b - a) > tolerance:
+    step = max(10.0, (times[-1] - times[0]) * 2)
+    b = a + step
+    f_upper = f(b)
 
-        # Calcualte the Midpoint
-        midpoint = (a + b) / 2
+    steps = 0
 
+    while f_lower * f_upper > 0 and steps < max_steps:
+        a = b
+        f_lower = f_upper
+
+        b += step
+        f_upper = f(b)
+
+        steps += 1
+
+    if f_lower * f_upper > 0:
+        raise ValueError("Could not bracket root within search range.")
+    
+    # Ensure a <= b for midpoint iteration
+    low, high = (a, b) if a <= b else (b, a)
+    f_low = f(low)
+
+    while (high - low) > tolerance:
+        midpoint = (low + high) / 2
         f_mid = f(midpoint)
 
-        # Check if the midpoint is the root
         if f_mid == 0:
             return midpoint
 
-        # Determine which half contains the root
-        if f_lower * f_mid < 0:
-            f_upper = f_mid
-            b = midpoint
+        if f_low * f_mid < 0:
+            high = midpoint
         else:
-            a = midpoint
-            f_lower = f_mid
+            low = midpoint
+            f_low = f_mid
 
-    return (a + b) / 2
-
-
-
-
-
-    return
+    return (low + high) / 2
 
 def main():
-    time = [0, 2, 4, 6, 8, 10]
-    temperature = [35.0, 35.8, 36.5, 37.4, 38.1, 39.0]
 
-    slope, intercept, r2 = linear_reg(time, temperature)
+    # Hard coded data
+    # times = [0, 2, 4, 6, 8, 10]
+    # temperature = [35.0, 35.8, 36.5, 37.4, 38.1, 39.0]
+
+    times, temperature = collect_data(port="COM5", baudrate=115200, sample_count=10)
+
+
+    slope, intercept, r2 = linear_reg(times, temperature)
 
     print("Regression Results:")
     print("-------------------")
@@ -235,27 +300,25 @@ def main():
     print(f"Predictied temp at {future_time}s: {predicted_time:.2f} Celsius\n")
 
     # Calculate Spline Coeffecients
-    coefficients = spline_coefficients(time, temperature)
+    coefficients = spline_coefficients(times, temperature)
 
     print("Spline Coeffecients: ")
     for i, values in enumerate(coefficients):
-        print(f"Interval: {time[i]} to {time[i + 1]}: {values}")
+        print(f"Interval: {times[i]} to {times[i + 1]}: {values}")
 
-    # Estimated temp at query time
-    query_time = 3
+    # Query halfway through the captured interval so it's always in-bounds
+    query_time = (times[0] + times[-1]) / 2
+    estimated_temp = evaluate_spline(times, coefficients, query_time)
+    print(f"Estimated Temperature at {query_time:.2f}s: {estimated_temp:.3f} Celsius\n")
 
-    estimated_temp = evaluate_spline(time, coefficients, query_time)
-
-    print(f"Estimated Temperature at {query_time}s: {estimated_temp:.3f} Celsius\n")
-
-    # Estimate the time it takes tp hit target temperature
-    target_temp = 42.92
-
-    estimated_time = bisection(slope, time, intercept, target_temp)
-
+    target_temp = 80
     print("Bisection Results")
     print("-----------------")
-    print(f"A temperature of {target_temp} Celsius will be achieved in {estimated_time:.2f}s")
+    try:
+        estimated_time = bisection(slope, times, intercept, target_temp)
+        print(f"A temperature of {target_temp} Celsius will be achieved at ~{estimated_time:.2f}s")
+    except ValueError as err:
+        print(f"Could not estimate time to {target_temp} °C: {err}")
 
 if __name__ == "__main__":
     main()
