@@ -29,14 +29,15 @@ def linear_reg(time, temp):
     slope = numerator / denominator
 
     # Calculate the Intercept
-    intercept = temp_avg - (slope * temp_avg)
+    intercept = temp_avg - (slope * t_avg)
 
     # Calculate R^2
     res_SS = 0
     tot_SS = 0
 
     for i in range(n):
-        res_SS += (temp[i] - intercept)**2
+        predicted = slope * time[i] + intercept
+        res_SS += (temp[i] - predicted)**2
         tot_SS += (temp[i] - temp_avg)**2
 
     if tot_SS == 0:
@@ -65,12 +66,12 @@ def tridaigonal(lower, diagonal, upper, rhs):
         factor = l[i] / d[i - 1]
 
         d[i] = d[i] - factor * u[i - 1]
-        r[i] = r[i] - factor * r[1 - 1]
+        r[i] = r[i] - factor * r[i - 1]
 
     # Back Substiution
     solution = [0] * n
 
-    solution[i - 1] = r[n - 1] / d[n - 1]
+    solution[n - 1] = r[n - 1] / d[n - 1]
 
     for i in range(n - 2, -1, -1):
         solution[i] = (r[i] - u[i] * solution[i + 1]) / d[i]
@@ -114,12 +115,12 @@ def spline_coefficients(time, temperature):
             diagonal[k] = 2 * (h[i - 1] + h[i])
             upper[k] = h[i]
 
-            rhs[k] = 6 * (temperature[i + 1] - temperature[i]) / h[i]
+            rhs[k] = 6 * ((temperature[i + 1] - temperature[i]) / h[i] - (temperature[i] - temperature[i - 1]) / h[i - 1]) 
 
         # Solve for interior second derivative
         interior = tridaigonal(lower, diagonal, upper, rhs)
 
-        for i in range(n - 1):
+        for i in range(1, n - 1):
             M[i] = interior[i - 1]
 
     # Calculate polynomial coeefficients for each interval
@@ -129,7 +130,7 @@ def spline_coefficients(time, temperature):
         a = temperature[i]
         b = ((temperature[i + 1] - temperature[i]) / h[i] - h[i] * (2 * M[i] + M[i + 1]) / 6)
         c = M[i] / 2
-        d = (M[i + 1] - M[i]) / 6 * h[i]
+        d = (M[i + 1] - M[i]) / (6 * h[i])
 
         coeffecients.append((a, b, c, d))
 
@@ -160,7 +161,58 @@ def evaluate_spline(time, coeffecients, query_time):
     
 
 # Bisection Method
-def bisection(): 
+def bisection(slope, time, intercept, target_temp, tolerance=1): 
+    """Will use the regression model and the target_temp to
+        determine when the temperature target will be reached
+    """
+
+    # Defince the equation: f(t) = slope * time + intercept - target temperature
+    def f(t):
+        return slope * t + intercept - target_temp
+
+    # Evaluate the endpoints
+    a = time[-1]
+    b = 90
+
+    f_lower = f(a)
+    f_upper = f(b)
+
+    # Detemine of the interval has a bracketed root
+    if f_lower * f_upper > 0:
+        raise ValueError("The interval does not containe a bracketed root")
+
+    # Check if the endpoints are the bracketed root
+    if f_upper == 0:
+        return b
+
+    if f_lower == 0:
+        return a
+
+    # Bisection Iteration
+    while (b - a) > tolerance:
+
+        # Calcualte the Midpoint
+        midpoint = (a + b) / 2
+
+        f_mid = f(midpoint)
+
+        # Check if the midpoint is the root
+        if f_mid == 0:
+            return midpoint
+
+        # Determine which half contains the root
+        if f_lower * f_mid < 0:
+            f_upper = f_mid
+            b = midpoint
+        else:
+            a = midpoint
+            f_lower = f_mid
+
+    return (a + b) / 2
+
+
+
+
 
     return
 
@@ -174,13 +226,13 @@ def main():
     print("-------------------")
     print(f"Slope: {slope:.4f} Celcius / Seconds")
     print(f"Intercept: {intercept:.4f} Celsius")
-    print(f"r squared: {r2:.4f}")
+    print(f"r squared: {r2:.4f}\n")
 
     # Predict temps @ 20s
     future_time = 20
     predicted_time = slope * future_time + intercept
 
-    print(f"Predictied temp at {future_time}s: {predicted_time:.2f} Celsius")
+    print(f"Predictied temp at {future_time}s: {predicted_time:.2f} Celsius\n")
 
     # Calculate Spline Coeffecients
     coefficients = spline_coefficients(time, temperature)
@@ -194,7 +246,16 @@ def main():
 
     estimated_temp = evaluate_spline(time, coefficients, query_time)
 
-    print(f"Estimated Temperature at {query_time}s: {estimated_temp:.3f} Celsius ")
+    print(f"Estimated Temperature at {query_time}s: {estimated_temp:.3f} Celsius\n")
+
+    # Estimate the time it takes tp hit target temperature
+    target_temp = 42.92
+
+    estimated_time = bisection(slope, time, intercept, target_temp)
+
+    print("Bisection Results")
+    print("-----------------")
+    print(f"A temperature of {target_temp} Celsius will be achieved in {estimated_time:.2f}s")
 
 if __name__ == "__main__":
     main()
