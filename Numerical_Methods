@@ -2,51 +2,46 @@ import numpy as np
 import serial
 import time
 
-def collect_data(port="COM5", baudrate=115200, sample_count=10):
+# Blobal Variables
+port = "COM5"
+baudrate = 115200
+
+def collect_data(ser, sample_count=10, max_duration=60):
     times = []
     temperature = []
-
+    ser.reset_input_buffer()
     start_time = time.monotonic()
-    max_duration = 60  # Maximum time allowed to collect data
+    print(f"Waiting for {sample_count} temperature readings...")
 
-    try:
-        with serial.Serial(port, baudrate, timeout=2,   dsrdtr=False, rtscts=False) as ser:
+    while len(times) < sample_count:
+        if time.monotonic() - start_time > max_duration:
+            raise TimeoutError("Did not receive enough readings in time.")
 
-            ser.dtr = False
-            ser.rts = False
-            time.sleep(3)
+        raw = ser.readline()
+        line = raw.decode("utf-8", errors="ignore").strip()
+        if not line:
+            continue
 
-            print(f"Waiting for {sample_count} temperature readings...")
+        try:
+            temp_c = float(line)
+        except ValueError:
+            print(f"Ignoring invalid serial data: {line!r}")
+            continue
 
-            while len(times) < sample_count:
-                if time.monotonic() - start_time > max_duration:
-                    raise TimeoutError("Did not receive enough readings in time.")
-
-                raw = ser.readline()
-                line = raw.decode("utf-8", errors="ignore").strip()
-
-                # Line used to Check serial data
-                # print(f"[DEBUG] raw={raw!r} -> line={line!r}", flush=True)
-
-                if not line:
-                    continue
-
-                try:
-                    temp_c = float(line)
-                except ValueError:
-                    print(f"Ignoring invalid serial data: {line!r}")
-                    continue
-
-                elapsed = time.monotonic() - start_time
-                times.append(elapsed)
-                temperature.append(temp_c)
-
-                print(f"t={elapsed:.2f}s -> {temp_c:.2f} °C")
-
-    except serial.SerialException as error:
-        raise RuntimeError(f"Serial connection failed: {error}") from error
+        elapsed = time.monotonic() - start_time
+        times.append(elapsed)
+        temperature.append(temp_c)
+        print(f"t={elapsed:.2f}s -> {temp_c:.2f} °C")
 
     return times, temperature
+
+def oled(ser, slope, r2, estimated_temp, estimated_time, query_time, target_temp):
+    """Send the data to the ESP32 to display to the OLED screen"""
+
+    eta_display = f"{estimated_time:.0f}s" if isinstance(estimated_time, (int, float)) else str(estimated_time)
+    payload = f"Slp:{slope:+.3f}C/s R2:{r2:.2f} | Spline:{estimated_temp:.1f}C @ {query_time:.0f}s | {target_temp}C in {eta_display}\n"
+    ser.write(payload.encode("utf-8"))
+    ser.flush()
 
 
 # The least square linear regression
@@ -80,7 +75,7 @@ def linear_reg(times, temp):
     # Calculate the Intercept
     intercept = temp_avg - (slope * t_avg)
 
-    # Calculate R^2
+    # Calculate R^2 = 1 - SS_res / SS_tot
     res_SS = 0
     tot_SS = 0
 
@@ -240,17 +235,27 @@ def bisection(slope, times, intercept, target_temp, tolerance=1, max_steps=100):
         return a
 
     step = max(10.0, (times[-1] - times[0]) * 2)
-    b = a + step
+    direction = 1.0 if slope > 0 else -1.0
+    if f_lower * slope > 0:
+        # Moving in `slope` direction moves away from target_temp; step opposite
+        direction *= -1.0
+
+    b = a + direction * step
     f_upper = f(b)
 
     steps = 0
-
     while f_lower * f_upper > 0 and steps < max_steps:
-        a = b
-        f_lower = f_upper
-
-        b += step
-        f_upper = f(b)
+        if direction > 0:
+            a = b
+            f_lower = f_upper
+            b += step
+            f_upper = f(b)
+        
+        else:
+            b = a
+            f_upper = f_lower
+            a += direction * step
+            f_lower = f(a)
 
         steps += 1
 
@@ -282,43 +287,53 @@ def main():
     # times = [0, 2, 4, 6, 8, 10]
     # temperature = [35.0, 35.8, 36.5, 37.4, 38.1, 39.0]
 
-    times, temperature = collect_data(port="COM5", baudrate=115200, sample_count=10)
+    target_temp = 40 # In Celsius
+    future_time = 20 # In Seconds
 
-
-    slope, intercept, r2 = linear_reg(times, temperature)
-
-    print("Regression Results:")
-    print("-------------------")
-    print(f"Slope: {slope:.4f} Celcius / Seconds")
-    print(f"Intercept: {intercept:.4f} Celsius")
-    print(f"r squared: {r2:.4f}\n")
-
-    # Predict temps @ 20s
-    future_time = 20
-    predicted_time = slope * future_time + intercept
-
-    print(f"Predictied temp at {future_time}s: {predicted_time:.2f} Celsius\n")
-
-    # Calculate Spline Coeffecients
-    coefficients = spline_coefficients(times, temperature)
-
-    print("Spline Coeffecients: ")
-    for i, values in enumerate(coefficients):
-        print(f"Interval: {times[i]} to {times[i + 1]}: {values}")
-
-    # Query halfway through the captured interval so it's always in-bounds
-    query_time = (times[0] + times[-1]) / 2
-    estimated_temp = evaluate_spline(times, coefficients, query_time)
-    print(f"Estimated Temperature at {query_time:.2f}s: {estimated_temp:.3f} Celsius\n")
-
-    target_temp = 80
-    print("Bisection Results")
-    print("-----------------")
     try:
-        estimated_time = bisection(slope, times, intercept, target_temp)
-        print(f"A temperature of {target_temp} Celsius will be achieved at ~{estimated_time:.2f}s")
-    except ValueError as err:
-        print(f"Could not estimate time to {target_temp} °C: {err}")
+        with serial.Serial(port, baudrate, timeout=2, dsrdtr=False, rtscts=False) as ser:
+            ser.dtr = False
+            ser.rts = False
+            time.sleep(3)
+
+            while True:
+                times, temperature = collect_data(ser, sample_count=10)
+
+                slope, intercept, r2 = linear_reg(times, temperature)
+
+                print("Regression Results:")
+                print("-------------------")
+                print(f"Slope: {slope:.4f} Celcius / Seconds")
+                print(f"Intercept: {intercept:.4f} Celsius")
+                print(f"r squared: {r2:.4f}\n")
+
+                predicted_temp = slope * future_time + intercept
+                print(f"Predicted temp at {future_time}s: {predicted_temp:.2f} Celsius\n")
+
+                coefficients = spline_coefficients(times, temperature)
+
+                print("Spline Coeffecients: ")
+                for i, values in enumerate(coefficients):
+                    print(f"Interval: {times[i]} to {times[i + 1]}: {values}")
+
+                query_time = (times[0] + times[-1]) / 2
+                estimated_temp = evaluate_spline(times, coefficients, query_time)
+                print(f"Estimated Temperature at {query_time:.2f}s: {estimated_temp:.3f} Celsius\n")
+
+                print("Bisection Results")
+                print("-----------------")
+                try:
+                    eta_text = bisection(slope, times, intercept, target_temp)
+                    print(f"A temperature of {target_temp} Celsius will be achieved at ~{eta_text:.2f}s")
+                except ValueError as err:
+                    eta_text = "N/A"
+                    print(f"Could not estimate time to {target_temp} °C: {err}")
+
+                oled(ser, slope, r2, estimated_temp, eta_text, query_time, target_temp)
+                print("OLED updated. Starting next 10-sample cycle...\n")
+
+    except KeyboardInterrupt:
+        print("\nStopped by user.")
 
 if __name__ == "__main__":
     main()
