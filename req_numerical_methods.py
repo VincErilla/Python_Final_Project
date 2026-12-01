@@ -424,8 +424,8 @@ def observed_crossing(all_records, target_temp, predicted_time, window_end):
             # Linear interpolation within the bracketing interval
             frac = (target_temp - temp1) / (temp2 - temp1)
             crossing_t = t1 + frac * (t2 - t1)
-            if crossing_t >= predicted_time - 1e-9 or t2 >= predicted_time:
-                candidates.append((t1, t2, crossing_t))
+            # if crossing_t >= predicted_time - 1e-9 or t2 >= predicted_time: Commented, because we want to find the closest observed crossing, not just those after predicted_time
+            candidates.append((t1, t2, crossing_t))
 
     if not candidates:
         print("\nNo observed threshold-crossing interval found after the window.")
@@ -542,7 +542,8 @@ def main():
             observed_crossing(
                 sensor_records,
                 target_temp,
-                predicted_time
+                predicted_time,
+                time_values[-1]
             )
 
         except ValueError as err:
